@@ -83,6 +83,8 @@ Thumbs.db
 desktop.ini
 
 # ===== 运行期本地文件 =====
+backend/var/
+store.json
 *.sqlite3
 *.db
 *.pid

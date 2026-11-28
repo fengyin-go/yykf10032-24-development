@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 T = TypeVar("T")
 
@@ -19,13 +19,21 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    intake_no: str | None = None
 
 
 class EntryPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     values: dict[str, Any] = Field(default_factory=dict)
     remark: str | None = None
 
 
 class ActionPayload(BaseModel):
+    """动作请求：action 必填；班组、受理号、确认流水号既可放在顶层，也可放在 context。"""
+
+    model_config = ConfigDict(extra="allow")
+
     action: str
     remark: str | None = None
+    context: dict[str, Any] | None = None

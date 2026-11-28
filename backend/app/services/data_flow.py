@@ -7,6 +7,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.services.intake import (
+    confirmation_from_context,
+    ensure_repair_intake,
+    find_maintain_by_intake,
+    team_from_context,
+)
 from app.store import store
 
 
@@ -14,7 +20,7 @@ from app.store import store
 # 数据流 1：巡检记录审核通过 → 异常时自动创建故障上报草稿
 # =============================================================================
 
-def flow_check_result_to_fault_report(check_result_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_check_result_to_fault_report(check_result_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """巡检记录审核通过后，若检查结果为异常，则自动创建故障上报草稿。
 
     前提：check_result 状态已变为「审核通过」
@@ -59,7 +65,7 @@ def flow_check_result_to_fault_report(check_result_entry: dict[str, Any]) -> dic
 # 数据流 2：故障上报确认后 → 自动生成维修派单草稿
 # =============================================================================
 
-def flow_fault_to_repair_order(fault_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_fault_to_repair_order(fault_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """故障上报确认故障后，自动生成维修派单草稿。
 
     前提：fault_report 状态已变为「已确认」
@@ -96,7 +102,7 @@ def flow_fault_to_repair_order(fault_entry: dict[str, Any]) -> dict[str, Any] | 
 # 数据流 3：维修派单完成 → 自动更新配件数量
 # =============================================================================
 
-def flow_repair_to_spare_part(repair_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_repair_to_spare_part(repair_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """维修派单完工后，自动扣减关联配件的现有数量。
 
     前提：repair_order 状态已变为「已完工」
@@ -132,7 +138,7 @@ def flow_repair_to_spare_part(repair_entry: dict[str, Any]) -> dict[str, Any] | 
 # 数据流 4：仪表抄录异常标记 → 联动能耗分析报警
 # =============================================================================
 
-def flow_meter_to_energy_alarm(meter_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_meter_to_energy_alarm(meter_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """仪表抄录审核通过后，若异常标记非空，则自动联动能耗分析申报异常。
 
     前提：meter_reading 状态已变为「已审核」
@@ -190,44 +196,29 @@ def flow_meter_to_energy_alarm(meter_entry: dict[str, Any]) -> dict[str, Any] | 
 # 数据流 5：安全检查隐患确认 → 自动创建整修任务（保养记录）
 # =============================================================================
 
-def flow_safety_to_maintain_task(safety_entry: dict[str, Any]) -> dict[str, Any] | None:
-    """安全检查隐患确认后，自动创建保养记录中的整修任务。
+def flow_safety_to_maintain_task(safety_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """安全检查隐患确认后，受理一项可恢复的整修任务。
 
     前提：safety_check 状态已变为「已确认」
-    产物：maintain_record 中新增一条隐患整修保养单
+    产物：maintain_record 中一条隐患整修保养单，并登记整修受理号；
+         同一检查单同一确认（或仍有有效整修）不会重复生成。
     """
     if safety_entry.get("status") != "已确认":
         return None
 
-    maintain_rows = store.rows("maintain_record")
-    new_id = max((int(row.get("id", 0)) for row in maintain_rows), default=0) + 1
-
-    now_str = datetime.now().strftime("%Y-%m-%d")
-    deadline = str(safety_entry.get("整改期限", ""))
-
-    maintain_entry: dict[str, Any] = {
-        "id": new_id,
-        "设备编号": str(safety_entry.get("检查区域", "未知区域")),
-        "保养类型": "隐患整修",
-        "保养内容": f"安全检查隐患整改：{safety_entry.get('隐患描述', '')}",
-        "计划日期": now_str,
-        "完成日期": deadline if deadline else now_str,
-        "保养人员": str(safety_entry.get("检查人员", "待分配")),
-        "保养状态": "待执行",
-        "备注说明": f"由安全检查 {safety_entry.get('id')} 隐患确认后自动生成整修任务",
-        "status": "待确认",
-        "pending": True,
-        "abnormal": True,
-    }
-    maintain_rows.append(maintain_entry)
-    return maintain_entry
+    intake, _created, _message = ensure_repair_intake(
+        safety_entry,
+        team=team_from_context(context),
+        confirmation_id=confirmation_from_context(context),
+    )
+    return find_maintain_by_intake(str(intake.get("整修受理号", ""))) or intake
 
 
 # =============================================================================
 # 数据流 6：设备校准过期 → 自动更新保养记录保养状态
 # =============================================================================
 
-def flow_calibration_to_maintain_status(calibration_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_calibration_to_maintain_status(calibration_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """设备校准标记过期后，自动更新关联设备的保养记录保养状态。
 
     前提：calibration 状态已变为「已过期」
@@ -257,7 +248,7 @@ def flow_calibration_to_maintain_status(calibration_entry: dict[str, Any]) -> di
 # 数据流 7：巡检记录审核通过 → 更新关联巡检任务状态
 # =============================================================================
 
-def flow_check_result_to_patrol_task(check_result_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_check_result_to_patrol_task(check_result_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """巡检记录审核通过后，更新关联巡检任务的任务状态为已完成。
 
     前提：check_result 状态已变为「审核通过」
@@ -285,7 +276,7 @@ def flow_check_result_to_patrol_task(check_result_entry: dict[str, Any]) -> dict
 # 数据流 8：维修完工 → 更新关联故障状态为已修复
 # =============================================================================
 
-def flow_repair_to_fault_fixed(repair_entry: dict[str, Any]) -> dict[str, Any] | None:
+def flow_repair_to_fault_fixed(repair_entry: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """维修派单完工后，自动将关联故障上报状态标记为已修复。
 
     前提：repair_order 状态已变为「已完工」
@@ -372,7 +363,11 @@ DATA_FLOWS = {
 }
 
 
-def run_all_flows_for_module(module: str, entry: dict[str, Any]) -> list[dict[str, Any]]:
+def run_all_flows_for_module(
+    module: str,
+    entry: dict[str, Any],
+    context: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """对指定模块的状态变更，触发所有以该模块为 source 的数据流。
 
     返回所有成功触发的下游产物列表。
@@ -381,7 +376,7 @@ def run_all_flows_for_module(module: str, entry: dict[str, Any]) -> list[dict[st
     for flow_key, flow_def in DATA_FLOWS.items():
         if flow_def["source"] == module:
             try:
-                result = flow_def["trigger"](entry)
+                result = flow_def["trigger"](entry, context)
                 if result is not None:
                     results.append(result)
             except Exception:

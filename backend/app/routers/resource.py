@@ -10,7 +10,6 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
-from app.services.data_flow import DATA_FLOWS
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -20,6 +19,55 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+def _normalize_header_value(value: str) -> str:
+    """HTTP 头按 latin-1 解析；中文班组名用 UTF-8/GBK 发送时在此还原。"""
+    try:
+        source = value.encode("latin-1")
+    except UnicodeEncodeError:
+        return value
+    for encoding in ("utf-8", "gbk"):
+        try:
+            decoded = source.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        if decoded.isprintable():
+            return decoded
+    return value
+
+
+def _request_context(request: Request, payload: ActionPayload | None = None) -> dict[str, Any]:
+    """把请求体与请求头整理成业务服务可读的上下文（班组、回执号、受理号等）。"""
+    headers = {
+        key.lower(): _normalize_header_value(value)
+        for key, value in request.headers.items()
+    }
+    context: dict[str, Any] = {
+        key: value for key, value in headers.items() if key.startswith("x-")
+    }
+    context["_headers"] = headers
+    if payload is not None:
+        if payload.context:
+            context.update(payload.context)
+        extras = payload.model_extra or {}
+        context.update({key: value for key, value in extras.items() if key != "context"})
+    for key, value in request.query_params.items():
+        context.setdefault(key, value)
+    return context
+
+
+def _intake_no_of(service, entry: dict[str, Any] | None, payload: ActionPayload | None) -> str | None:
+    if entry is not None and entry.get("整修受理号"):
+        return str(entry.get("整修受理号"))
+    values = (payload.context if payload is not None and payload.context else {}) or {}
+    extras = (payload.model_extra or {}) if payload is not None else {}
+    for source in (values, extras):
+        for key in ("intake_no", "intake", "受理号", "整修受理号"):
+            value = source.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -58,7 +106,7 @@ def export_entries(
     items, _ = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
     output = io.StringIO()
-    output.write("\ufeff")
+    output.write("﻿")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(["id", *service.LIST_FIELDS, "status"])
     for item in items:
@@ -89,46 +137,29 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     entry, missing = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
+    from app.store import store
+    store.persist()
     return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
-def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
+def run_action(
+    module: str,
+    entry_id: int,
+    payload: ActionPayload,
+    request: Request,
+) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
-
-
-# ======== 跨模块数据流接口 ========
-
-@router.get("/data-flows", response_model=list[dict])
-def list_data_flows() -> list[dict[str, Any]]:
-    """列出所有跨模块数据流定义。"""
-    return [
-        {"key": key, "name": flow["name"], "desc": flow["desc"],
-         "source": flow["source"], "target": flow["target"]}
-        for key, flow in DATA_FLOWS.items()
-    ]
-
-
-@router.get("/data-flows/{flow_key}", response_model=dict)
-def get_data_flow(flow_key: str) -> dict[str, Any]:
-    """查看单条数据流的详情。"""
-    flow = DATA_FLOWS.get(flow_key)
-    if flow is None:
-        raise HTTPException(status_code=404, detail=f"数据流 {flow_key} 不存在")
-    return {"key": flow_key, "name": flow["name"], "desc": flow["desc"],
-            "source": flow["source"], "target": flow["target"]}
-
-
-@router.post("/data-flows/{flow_key}/dry-run", response_model=ActionResult)
-def dry_run_data_flow(flow_key: str, payload: dict[str, Any]) -> ActionResult:
-    """对指定数据流执行干跑（不修改 store，仅返回理论结果描述）。"""
-    flow = DATA_FLOWS.get(flow_key)
-    if flow is None:
-        return ActionResult(ok=False, message=f"数据流 {flow_key} 不存在")
+    context = _request_context(request, payload)
+    entry, message = service.run_action(entry_id, payload.action.strip(), context)
+    if entry is not None:
+        from app.store import store
+        store.persist()
     return ActionResult(
-        ok=True,
-        message=f"数据流「{flow['name']}」干跑完成：{flow['desc']}",
-        entry={"source_module": flow["source"], "target_module": flow["target"],
-               "input_entity_id": payload.get("entry_id")})
+        ok=entry is not None,
+        message=message,
+        entry=entry,
+        intake_no=_intake_no_of(service, entry, payload),
+    )
+
+

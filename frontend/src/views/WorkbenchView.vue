@@ -15,6 +15,112 @@
       </div>
     </header>
 
+    <div class="team-bar">
+      <label class="team-field">
+        <span>当前班组</span>
+        <input
+          v-model="team"
+          data-testid="current-team"
+          placeholder="如：保养甲班"
+          @change="applyTeam"
+        />
+      </label>
+      <span class="team-hint">
+        领办与验收按班组身份校验；多会话可分别使用不同班组名称。
+      </span>
+    </div>
+
+    <div v-if="isIntakeModule" class="intake-bar">
+      <label class="team-field">
+        <span>整修受理号</span>
+        <input
+          v-model="intakeQuery"
+          data-testid="intake-query"
+          placeholder="如：ZX-20261128-0001"
+          @keyup.enter="openIntake"
+        />
+      </label>
+      <button class="btn" data-testid="open-intake" type="button" @click="openIntake">
+        按受理号打开
+      </button>
+      <button
+        v-if="intakeDetail"
+        class="btn ghost"
+        data-testid="close-intake"
+        type="button"
+        @click="closeIntake"
+      >
+        收起受理详情
+      </button>
+    </div>
+
+    <section v-if="intakeDetail" class="intake-panel" data-testid="intake-panel">
+      <header class="intake-head">
+        <strong>整修受理 {{ intakeDetail['整修受理号'] }}</strong>
+        <span class="intake-state" :data-status="String(intakeDetail['整修状态'] || '')">
+          {{ intakeDetail['整修状态'] || '待领办' }}
+        </span>
+      </header>
+      <dl class="intake-grid">
+        <div>
+          <dt>来源检查单</dt>
+          <dd>{{ intakeDetail['来源检查单'] ?? '—' }}</dd>
+        </div>
+        <div>
+          <dt>检查区域 / 项目</dt>
+          <dd>{{ intakeDetail['检查区域'] || '—' }} / {{ intakeDetail['检查项目'] || '—' }}</dd>
+        </div>
+        <div>
+          <dt>隐患描述</dt>
+          <dd>{{ intakeDetail['隐患描述'] || '—' }}</dd>
+        </div>
+        <div>
+          <dt>指派班组</dt>
+          <dd data-testid="intake-assigned">{{ intakeDetail['指派班组'] || '—' }}</dd>
+        </div>
+        <div>
+          <dt>领办班组</dt>
+          <dd data-testid="intake-owner">{{ intakeDetail['领办班组'] || '未领办' }}</dd>
+        </div>
+        <div>
+          <dt>领办时间</dt>
+          <dd>{{ intakeDetail['领办时间'] || '—' }}</dd>
+        </div>
+        <div>
+          <dt>验收状态</dt>
+          <dd data-testid="intake-accept-state">{{ intakeDetail['验收状态'] || '未验收' }}</dd>
+        </div>
+        <div>
+          <dt>验收人 / 时间</dt>
+          <dd>{{ intakeDetail['验收人'] || '—' }} / {{ intakeDetail['验收时间'] || '—' }}</dd>
+        </div>
+        <div>
+          <dt>保养单</dt>
+          <dd>#{{ intakeDetail['保养单id'] ?? '—' }}（{{ intakeDetail['保养状态'] || '—' }}）</dd>
+        </div>
+        <div>
+          <dt>当前班组可办理</dt>
+          <dd data-testid="intake-eligible">{{ intakeDetail['可办理'] ? '是' : '否' }}</dd>
+        </div>
+      </dl>
+      <p class="intake-note">{{ intakeDetail['说明'] || '' }}</p>
+      <div class="page-actions">
+        <button
+          v-for="action in intakeActions"
+          :key="action"
+          class="btn"
+          type="button"
+          :data-testid="`intake-action-${action}`"
+          @click="runIntake(action)"
+        >
+          {{ action }}
+        </button>
+      </div>
+      <p v-if="intakeMessage" class="intake-message" data-testid="intake-message">
+        {{ intakeMessage }}
+      </p>
+    </section>
+
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
         <span class="stat-label">{{ item.label }}</span>
@@ -51,7 +157,7 @@
           <td>{{ row.status }}</td>
           <td class="row-actions">
             <button
-              v-for="action in meta.actions"
+              v-for="action in visibleActions(row)"
               :key="action"
               class="link"
               type="button"
@@ -69,6 +175,10 @@
         </tr>
       </tbody>
     </table>
+
+    <p v-if="actionMessage" class="action-message" data-testid="action-message">
+      {{ actionMessage }}
+    </p>
 
     <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
@@ -115,12 +225,15 @@ import { computed, onMounted, ref } from 'vue'
 import {
   createEntry,
   downloadEntries,
+  getIntake,
   listEntries,
   moduleMeta,
   runAction as applyAction,
+  runIntakeAction,
 } from '@/api/backend-service'
+import { currentTeam, setCurrentTeam } from '@/api/session'
 import { MODULES } from '@/data/modules'
-import type { EntryRow } from '@/data/types'
+import type { EntryRow, IntakeRow } from '@/data/types'
 
 // 跨模块数据流定义
 const DATA_FLOW_DEFS: Record<string, { key: string, name: string, desc: string, source: string, target: string }> = {
@@ -138,6 +251,10 @@ const MODULE_NAME_MAP: Record<string, string> = Object.fromEntries(
   MODULES.map((m) => [m.key, m.name])
 )
 
+// 整修受理相关的模块：安全检查确认隐患、保养记录领办与验收。
+const INTAKE_MODULES = new Set(['safety_check', 'maintain_record'])
+const INTAKE_ACTION_ORDER = ['领办整修', '申请验收', '办理验收']
+
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
@@ -148,6 +265,14 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+
+const team = ref(currentTeam())
+const isIntakeModule = computed(() => INTAKE_MODULES.has(meta.key))
+const intakeQuery = ref('')
+const intakeDetail = ref<IntakeRow | null>(null)
+const intakeMessage = ref('')
+const actionMessage = ref('')
+
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -162,6 +287,17 @@ const statusSummary = computed(() =>
     count: rows.value.filter((row) => String(row.status) === status).length,
   })),
 )
+const intakeActions = computed(() => {
+  const detail = intakeDetail.value
+  if (!detail) return []
+  const state = String(detail['整修状态'] || '待领办')
+  if (state === '已验收') return []
+  return INTAKE_ACTION_ORDER.filter((action) => {
+    if (action === '领办整修') return state === '待领办'
+    if (action === '申请验收') return state === '已领办'
+    return state === '已领办' || state === '待验收'
+  })
+})
 const dataFlows = computed(() =>
   Object.values(DATA_FLOW_DEFS)
     .filter((f) => f.source === meta.key || f.target === meta.key)
@@ -171,6 +307,22 @@ const dataFlows = computed(() =>
       targetLabel: MODULE_NAME_MAP[f.target] || f.target,
     })),
 )
+
+function applyTeam() {
+  team.value = setCurrentTeam(team.value)
+}
+
+// 保养记录里的整修单只有领办班组能继续办理；其他普通动作保持原样。
+function visibleActions(row: EntryRow) {
+  if (!isIntakeModule.value) return meta.actions
+  return meta.actions.filter((action) => {
+    if (!INTAKE_ACTION_ORDER.includes(action)) return true
+    // 整修动作只对隐患整修单有意义，且领办后只有领办班组能看到入口。
+    if (!String(row['整修受理号'] || '')) return false
+    const owner = String(row['领办班组'] || '')
+    return !owner || owner === team.value
+  })
+}
 
 function resetFilters() {
   filters.value = {}
@@ -209,12 +361,64 @@ async function submitCreate() {
 
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
+  actionMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    const intakeNo = String(row['整修受理号'] || '')
+    const result = await applyAction(meta.key, Number(row.id), action, {
+      team: team.value,
+      intakeNo: intakeNo || undefined,
+      confirmationId: String(row['确认流水号'] || '') || undefined,
+    })
     if (!result.ok) throw new Error(result.message)
+    actionMessage.value = result.message
+    if (meta.key === 'safety_check' && result.intake_no) {
+      intakeQuery.value = result.intake_no
+    }
     await reload()
+    if (intakeDetail.value && meta.key === 'maintain_record') {
+      await openIntake()
+    }
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '操作失败'
+  }
+}
+
+async function openIntake() {
+  const intakeNo = intakeQuery.value.trim()
+  intakeMessage.value = ''
+  if (!intakeNo) {
+    intakeMessage.value = '请填写整修受理号'
+    return
+  }
+  try {
+    intakeDetail.value = await getIntake(intakeNo, team.value)
+  } catch (error) {
+    intakeDetail.value = null
+    intakeMessage.value = error instanceof Error ? error.message : '受理号读取失败'
+  }
+}
+
+function closeIntake() {
+  intakeDetail.value = null
+  intakeMessage.value = ''
+}
+
+async function runIntake(action: string) {
+  const detail = intakeDetail.value
+  if (!detail) return
+  intakeMessage.value = ''
+  try {
+    const result = await runIntakeAction(String(detail['整修受理号']), action, {
+      team: team.value,
+    })
+    intakeMessage.value = result.message
+    if (!result.ok) throw new Error(result.message)
+    await openIntake()
+    await reload()
+  } catch (error) {
+    if (!intakeMessage.value) {
+      intakeMessage.value = error instanceof Error ? error.message : '受理动作失败'
+    }
   }
 }
 

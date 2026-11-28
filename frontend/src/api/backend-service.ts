@@ -1,8 +1,31 @@
 import { request } from './client'
 import { moduleMeta } from '@/data/modules'
-import type { ActionResult, EntryRow, OverviewResult, PageResult } from '@/data/types'
+import { currentTeam } from './session'
+import type {
+  ActionResult,
+  EntryRow,
+  IntakeRow,
+  OverviewResult,
+  PageResult,
+} from '@/data/types'
 
 export { moduleMeta }
+
+type ActionContext = {
+  team?: string
+  intakeNo?: string
+  confirmationId?: string
+  [key: string]: string | undefined
+}
+
+function identityHeaders(context: ActionContext = {}): Record<string, string> {
+  const team = (context.team ?? currentTeam()).trim()
+  const headers: Record<string, string> = {}
+  if (team) headers['X-Team'] = team
+  if (context.intakeNo) headers['X-Intake-No'] = context.intakeNo
+  if (context.confirmationId) headers['X-Confirmation-Id'] = context.confirmationId
+  return headers
+}
 
 export async function listEntries(
   key: string,
@@ -29,10 +52,50 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  context: ActionContext = {},
 ): Promise<ActionResult> {
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    headers: identityHeaders(context),
+    body: JSON.stringify({
+      action,
+      ...(context.team ? { team: context.team } : {}),
+      ...(context.intakeNo ? { intake_no: context.intakeNo } : {}),
+      ...(context.confirmationId ? { confirmation_id: context.confirmationId } : {}),
+    }),
+  })
+  return await response.json()
+}
+
+export async function listIntakes(params: Record<string, string> = {}): Promise<IntakeRow[]> {
+  const query = new URLSearchParams(params).toString()
+  const response = await request(`/api/repair-intakes?${query}`)
+  if (!response.ok) throw new Error('整修受理台账读取失败')
+  return await response.json()
+}
+
+export async function getIntake(
+  intakeNo: string,
+  team = currentTeam(),
+): Promise<IntakeRow> {
+  const query = new URLSearchParams({ team }).toString()
+  const response = await request(`/api/repair-intakes/${encodeURIComponent(intakeNo)}?${query}`)
+  if (!response.ok) throw new Error(`整修受理号 ${intakeNo} 读取失败`)
+  return await response.json()
+}
+
+export async function runIntakeAction(
+  intakeNo: string,
+  action: string,
+  context: ActionContext = {},
+): Promise<ActionResult> {
+  const response = await request(`/api/repair-intakes/${encodeURIComponent(intakeNo)}/actions`, {
+    method: 'POST',
+    headers: identityHeaders(context),
+    body: JSON.stringify({
+      action,
+      ...(context.team ? { team: context.team } : {}),
+    }),
   })
   return await response.json()
 }

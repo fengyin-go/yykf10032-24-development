@@ -17,8 +17,13 @@ class CalibrationService(BaseModuleService):
     ACTION_RULES = {"确认校准": "已确认", "安排复校": "待确认", "标记过期": "已过期"}
     NEGATIVE_ACTIONS = ["标记过期", "安排复校"]
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        entry, message = super().run_action(entry_id, action)
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        context: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        entry, message = super().run_action(entry_id, action, context)
         if entry is not None and action == "标记过期":
             downstream = run_all_flows_for_module(self.MODULE, entry)
             if downstream:

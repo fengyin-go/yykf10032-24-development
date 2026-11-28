@@ -17,8 +17,13 @@ class CheckResultService(BaseModuleService):
     ACTION_RULES = {"审核结果": "审核通过", "退回重检": "草稿", "发起整修": "已整改"}
     NEGATIVE_ACTIONS = ["发起整修"]
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        entry, message = super().run_action(entry_id, action)
+    def run_action(
+        self,
+        entry_id: int,
+        action: str,
+        context: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        entry, message = super().run_action(entry_id, action, context)
         if entry is not None and action == "审核结果":
             downstream = run_all_flows_for_module(self.MODULE, entry)
             if downstream:

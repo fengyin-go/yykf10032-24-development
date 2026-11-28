@@ -71,6 +71,24 @@ npm run dev
 | 设备调拨 | `equip_transfer` | 调拨单 | 设备编号、调出部门、调入部门 |
 | 保养记录 | `maintain_record` | 保养单 | 设备编号、保养类型、保养内容 |
 
+## 整修受理（安全检查 → 保养记录）
+
+安全检查确认隐患时，系统会登记一条**整修受理号**（如 `ZX-20261128-0001`），并在保养记录中
+生成对应的隐患整修单。受理号与领办班组、验收进度一起落盘，服务重启后仍可按号找回。
+
+- `POST /api/safety_check/{id}/actions`，`action=确认隐患`：
+  请求体可带 `team`（班组）、`confirmation_id`（首次回执的确认流水号）；
+  也可以改用请求头 `X-Team`、`X-Confirmation-Id`。响应带 `intake_no`。
+- 同一检查单 + 同一 `confirmation_id` 重复确认（回执重投）只会命中**原受理号**，
+  不会新增整修，也不会改动已领办的班组。
+- `GET /api/repair-intakes/{intake_no}`：按受理号打开受理事项，返回领办班组、
+  验收状态，以及 `?team=` 当前班组是否可办理。
+- `POST /api/repair-intakes/{intake_no}/actions`：`action` 取
+  `领办整修` / `申请验收` / `办理验收`，`team` 必填（或用 `X-Team` 头）。
+- 只有领办班组能申请/办理验收；其他班组可按号查看，但调用会被拒绝。
+- 持久化默认写入 `backend/var/store.json`，可用 `APP_STORE_PATH` 改路径；
+  `APP_STORE_DISABLE=1` 可关闭落盘。测试进程默认只用内存种子数据，不读写该文件。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。

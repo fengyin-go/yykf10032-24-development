@@ -79,3 +79,17 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .flow-item:last-child { border-bottom: none; }
 .flow-direction { font-weight: 600; min-width: 180px; color: var(--brand); }
 .flow-desc { color: var(--muted); }
+/* 班组身份与整修受理 */
+.team-bar, .intake-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 0 0 12px; }
+.team-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.team-field input { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; min-width: 180px; }
+.team-hint { font-size: 12px; color: var(--muted); }
+.intake-panel { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.intake-head { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.intake-state { background: #eef2ff; color: var(--brand); border-radius: 10px; padding: 1px 10px; font-size: 12px; }
+.intake-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 16px; margin: 0 0 10px; }
+.intake-grid dt { font-size: 12px; color: var(--muted); }
+.intake-grid dd { margin: 2px 0 0; font-size: 13px; }
+.intake-note { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.intake-message { font-size: 13px; color: var(--brand); margin: 8px 0 0; }
+.action-message { font-size: 13px; color: var(--brand); margin: 8px 0 0; }
